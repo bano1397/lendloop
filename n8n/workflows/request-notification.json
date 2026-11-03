@@ -1,0 +1,168 @@
+{
+  "id": "llRequestNotify1",
+  "name": "LendLoop - Request notification",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "llErrorHandler01",
+    "saveDataErrorExecution": "all"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop/request-event",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "name": "Webhook: loan status changed",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "lendloop-request-event"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret || secret.length < 32) throw new Error('LENDLOOP_WEBHOOK_SECRET is not configured');\nconst sign = (message) => crypto.createHmac('sha256', secret).update(message).digest('hex');\n\n// Verify Convex's HMAC over `${timestamp}.${rawBody}` and reject stale timestamps (replay).\nconst item = $input.first();\nconst headers = item.json.headers;\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'] || '';\nconst raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n\nconst fresh = Math.abs(Date.now() - Number(timestamp)) <= 5 * 60 * 1000;\nconst expected = sign(`${timestamp}.${raw}`);\nconst valid =\n  fresh &&\n  signature.length === expected.length &&\n  crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));\n\nreturn [{ json: { valid, event: valid ? JSON.parse(raw) : null } }];\n"
+      },
+      "name": "Verify HMAC signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock notification: logs the message instead of emailing. Swap this node for an\n// Email/Slack/Discord node in production; it only receives the fields it needs.\nconst e = $input.first().json.event;\nconst messages = {\n  pending: `${e.counterpartName} asked to borrow your ${e.toolName} (${e.startDate} to ${e.endDate}).`,\n  cancelled: `${e.counterpartName} cancelled their request for your ${e.toolName}.`,\n  approved: `${e.counterpartName} approved your request for ${e.toolName} (${e.startDate} to ${e.endDate}).`,\n  declined: `${e.counterpartName} declined your request for ${e.toolName}.`,\n  returned: `${e.counterpartName} marked ${e.toolName} as returned. Thanks for borrowing!`,\n};\nconst text = messages[e.status];\nif (!text) throw new Error(`Unknown status ${e.status}`);\nconsole.log(`[LendLoop notify] to=${e.recipientEmail} event=${e.eventId} :: Hi ${e.recipientName}, ${text}`);\nreturn [{ json: { delivered: true, eventId: e.eventId } }];\n"
+      },
+      "name": "Send notification (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, eventId: $json.eventId } }}"
+      },
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'invalid signature' } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook: loan status changed": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Send notification (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send notification (mock)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

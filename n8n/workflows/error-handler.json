@@ -1,0 +1,45 @@
+{
+  "id": "llErrorHandler01",
+  "name": "LendLoop - Error handler",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs whenever a LendLoop workflow fails after its retries. Logged as an error so it\n// shows up in container logs; in production this would page Slack/on-call.\nconst { workflow, execution } = $input.first().json;\nconst summary = {\n  workflow: workflow?.name,\n  failedNode: execution?.lastNodeExecuted,\n  error: execution?.error?.message,\n  executionId: execution?.id,\n  url: execution?.url,\n  at: new Date().toISOString(),\n};\nconsole.error('[LendLoop automation FAILED]', JSON.stringify(summary));\nreturn [{ json: summary }];\n"
+      },
+      "name": "Log failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
