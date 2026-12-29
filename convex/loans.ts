@@ -14,12 +14,12 @@ async function notify(ctx: MutationCtx, loanId: Id<"loans">, status: Doc<"loans"
 }
 
 // Does an approved loan block these dates? An overdue tool is still with the
-// borrower, so it stays booked through today even though its end date passed.
+// borrower and nobody knows when it comes back, so it blocks every date until
+// the owner marks it returned.
 function blocks(loan: Doc<"loans">, startDate: string, endDate: string) {
-  const today = todayUtc();
-  const bookedUntil = loan.endDate < today ? today : loan.endDate;
+  if (loan.status !== "approved") return false;
   return (
-    loan.status === "approved" && rangesOverlap(startDate, endDate, loan.startDate, bookedUntil)
+    loan.endDate < todayUtc() || rangesOverlap(startDate, endDate, loan.startDate, loan.endDate)
   );
 }
 
