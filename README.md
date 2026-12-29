@@ -226,6 +226,10 @@ I tested the integration against a local Convex backend (`npx convex dev`, anony
 | `notify.sendRequestEvent` → the workflow's own verify + notify code | Owner notified, event recorded `sent` |
 | Same call with n8n down | 5 attempts with backoff, then recorded `failed` with the error |
 | Overdue workflow's own Code nodes run in order against Convex | 1 reminder sent and written back; a second run sends 0 |
+| Signed-in screens in the browser (Clerk): add, edit, delete, request, cancel, approve, decline, return, admin | All work, also at phone width |
+| 12 calls by the wrong user or with bad dates (e.g. approve your own request, read the member list) | All refused by the server |
+| A loan changes while its first notification is still being retried (stand-in for n8n that fails 3 times) | Both notifications delivered and recorded `sent` |
+| Approve a request whose dates have passed; lend an overdue tool to someone else | Both refused |
 
 I imported both workflows into n8n 2.46.4 and published them. `tsc`, ESLint and `next build` all pass.
 

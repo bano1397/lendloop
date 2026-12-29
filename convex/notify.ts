@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { sign } from "./lib/signing";
+import { loanStatus } from "./schema";
 
 const MAX_ATTEMPTS = 5;
 const kind = v.union(v.literal("request_notification"), v.literal("overdue_reminder"));
@@ -9,9 +10,11 @@ const eventStatus = v.union(v.literal("pending"), v.literal("sent"), v.literal("
 
 // Builds the smallest payload n8n needs to notify one person about one change.
 // The only email included is the recipient's own; the other party is a first name.
+// `status` is the change being announced, not the loan's current status: the loan
+// may move on while an earlier notification is still being retried.
 export const buildRequestEvent = internalQuery({
-  args: { loanId: v.id("loans") },
-  handler: async (ctx, { loanId }) => {
+  args: { loanId: v.id("loans"), status: loanStatus },
+  handler: async (ctx, { loanId, status }) => {
     const loan = await ctx.db.get(loanId);
     if (!loan) return null;
     const tool = await ctx.db.get(loan.toolId);
@@ -20,17 +23,17 @@ export const buildRequestEvent = internalQuery({
     if (!owner || !borrower) return null;
 
     // New/cancelled requests go to the lender; decisions and returns go to the borrower.
-    const toOwner = loan.status === "pending" || loan.status === "cancelled";
+    const toOwner = status === "pending" || status === "cancelled";
     const recipient = toOwner ? owner : borrower;
     const counterpart = toOwner ? borrower : owner;
 
     return {
-      key: `request:${loanId}:${loan.status}`,
+      key: `request:${loanId}:${status}`,
       payload: {
         event: "loan.status_changed",
-        eventId: `request:${loanId}:${loan.status}`,
+        eventId: `request:${loanId}:${status}`,
         loanId,
-        status: loan.status,
+        status,
         toolName: tool?.name ?? "a tool",
         startDate: loan.startDate,
         endDate: loan.endDate,
@@ -81,10 +84,10 @@ export const recordEvent = internalMutation({
 });
 
 export const sendRequestEvent = internalAction({
-  args: { loanId: v.id("loans"), attempt: v.number() },
-  handler: async (ctx, { loanId, attempt }) => {
+  args: { loanId: v.id("loans"), status: loanStatus, attempt: v.number() },
+  handler: async (ctx, { loanId, status, attempt }) => {
     const url = process.env.N8N_REQUEST_WEBHOOK_URL;
-    const event = await ctx.runQuery(internal.notify.buildRequestEvent, { loanId });
+    const event = await ctx.runQuery(internal.notify.buildRequestEvent, { loanId, status });
     if (!event) return;
     if (!url) {
       await ctx.runMutation(internal.notify.recordEvent, {
@@ -128,6 +131,7 @@ export const sendRequestEvent = internalAction({
       // Exponential backoff: 2s, 4s, 8s, 16s.
       await ctx.scheduler.runAfter(1000 * 2 ** attempt, internal.notify.sendRequestEvent, {
         loanId,
+        status,
         attempt: attempt + 1,
       });
     }

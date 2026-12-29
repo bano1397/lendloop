@@ -7,10 +7,20 @@ import { isIsoDate, rangesOverlap, todayUtc } from "./lib/dates";
 
 const MAX_LOAN_DAYS = 30;
 
-async function notify(ctx: MutationCtx, loanId: Id<"loans">) {
+async function notify(ctx: MutationCtx, loanId: Id<"loans">, status: Doc<"loans">["status"]) {
   // Fire-and-forget: the webhook runs in an action with its own retries, so a
   // slow or down n8n never blocks or rolls back the user's action.
-  await ctx.scheduler.runAfter(0, internal.notify.sendRequestEvent, { loanId, attempt: 1 });
+  await ctx.scheduler.runAfter(0, internal.notify.sendRequestEvent, { loanId, status, attempt: 1 });
+}
+
+// Does an approved loan block these dates? An overdue tool is still with the
+// borrower, so it stays booked through today even though its end date passed.
+function blocks(loan: Doc<"loans">, startDate: string, endDate: string) {
+  const today = todayUtc();
+  const bookedUntil = loan.endDate < today ? today : loan.endDate;
+  return (
+    loan.status === "approved" && rangesOverlap(startDate, endDate, loan.startDate, bookedUntil)
+  );
 }
 
 export const request = mutation({
@@ -31,11 +41,7 @@ export const request = mutation({
       .query("loans")
       .withIndex("by_tool", (q) => q.eq("toolId", toolId))
       .collect();
-    if (
-      existing.some(
-        (l) => l.status === "approved" && rangesOverlap(startDate, endDate, l.startDate, l.endDate),
-      )
-    ) {
+    if (existing.some((l) => blocks(l, startDate, endDate))) {
       throw new ConvexError("The tool is already booked for those dates");
     }
     if (existing.some((l) => l.status === "pending" && l.borrowerId === me._id)) {
@@ -50,7 +56,7 @@ export const request = mutation({
       endDate,
       status: "pending",
     });
-    await notify(ctx, loanId);
+    await notify(ctx, loanId, "pending");
     return loanId;
   },
 });
@@ -66,21 +72,21 @@ export const respond = mutation({
     if (loan.status !== "pending") throw new ConvexError("This request was already handled");
 
     if (decision === "approved") {
+      if (loan.endDate < todayUtc()) {
+        throw new ConvexError("These dates have already passed. Decline this request instead.");
+      }
       const others = await ctx.db
         .query("loans")
         .withIndex("by_tool", (q) => q.eq("toolId", loan.toolId))
         .collect();
       const clash = others.some(
-        (l) =>
-          l._id !== loanId &&
-          l.status === "approved" &&
-          rangesOverlap(loan.startDate, loan.endDate, l.startDate, l.endDate),
+        (l) => l._id !== loanId && blocks(l, loan.startDate, loan.endDate),
       );
       if (clash) throw new ConvexError("Those dates overlap with another approved loan");
     }
 
     await ctx.db.patch(loanId, { status: decision });
-    await notify(ctx, loanId);
+    await notify(ctx, loanId, decision);
   },
 });
 
@@ -94,7 +100,7 @@ export const markReturned = mutation({
     if (loan.ownerId !== me._id) throw new ConvexError("Only the tool's owner can mark it returned");
     if (loan.status !== "approved") throw new ConvexError("Only active loans can be returned");
     await ctx.db.patch(loanId, { status: "returned", returnedAt: Date.now() });
-    await notify(ctx, loanId);
+    await notify(ctx, loanId, "returned");
   },
 });
 
@@ -107,7 +113,7 @@ export const cancel = mutation({
     if (loan.borrowerId !== me._id) throw new ConvexError("You can only cancel your own requests");
     if (loan.status !== "pending") throw new ConvexError("Only pending requests can be cancelled");
     await ctx.db.patch(loanId, { status: "cancelled" });
-    await notify(ctx, loanId);
+    await notify(ctx, loanId, "cancelled");
   },
 });
 
